@@ -112,6 +112,13 @@ describe('uploading gerbers', () => {
     expect(response.body.board.heightMm).toBeCloseTo(15, 0);
   });
 
+  it("leaves the revision blank when KiCad's project has none", async () => {
+    const client = await signIn();
+    const files = FILES.map((file) => ({ ...file, text: file.text.replace('75776174,B*%', '75776174,rev?*%') }));
+    const { body } = await client.post('/api/boards', { files });
+    expect(body.board).toMatchObject({ name: 'Test Board', revision: '' });
+  });
+
   it('places each part relative to the top-left corner, with its nets', async () => {
     const client = await signIn();
     const id = await uploaded(client);

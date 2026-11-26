@@ -158,7 +158,8 @@ function friendlyBoardName(project: string): string {
 function projectOf(files: readonly GerberFile[]) {
   for (const file of files) {
     const match = /%TF\.ProjectId,([^,*]*),[^,*]*,([^*]*)\*%/.exec(file.text);
-    if (match?.[1]) return { name: friendlyBoardName(match[1]), revision: match[2] ?? '' };
+    // KiCad writes "rev?" when the project has no revision set.
+    if (match?.[1]) return { name: friendlyBoardName(match[1]), revision: /^rev\?$/i.test(match[2] ?? '') ? '' : (match[2] ?? '') };
   }
   const first = files[0]?.name.replace(/[-_.](F_Cu|B_Cu|Edge_Cuts).*$/i, '').replace(/\.[^.]+$/, '') ?? 'Board';
   return { name: friendlyBoardName(first), revision: '' };
