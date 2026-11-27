@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { api } from '../src/api';
 import { Inventory } from '../src/Inventory';
 import { useSession } from '../src/session';
+import { Stock } from '../src/Stock';
 import { colours, fonts } from '../src/theme';
 
 export default function Home() {
@@ -25,14 +26,15 @@ export default function Home() {
   return signedIn ? <SignedIn /> : <SignIn />;
 }
 
-type Mode = 'boards' | 'inventory';
+type Mode = 'boards' | 'inventory' | 'fill';
 
 const MODES: ReadonlyArray<{ mode: Mode; label: string }> = [
   { mode: 'boards', label: 'Boards' },
   { mode: 'inventory', label: 'Inventory' },
+  { mode: 'fill', label: 'Fill boxes' },
 ];
 
-/** Two jobs: building a board, and putting bags away in boxes. */
+/** Three jobs: building a board, looking through the boxes, and putting bags away in them. */
 function SignedIn() {
   const { signOut } = useSession();
   const [mode, setMode] = useState<Mode>('boards');
@@ -58,7 +60,7 @@ function SignedIn() {
           </Pressable>
         ))}
       </View>
-      {mode === 'boards' ? <Boards /> : <Inventory />}
+      {mode === 'boards' ? <Boards /> : mode === 'inventory' ? <Stock /> : <Inventory />}
     </SafeAreaView>
   );
 }
