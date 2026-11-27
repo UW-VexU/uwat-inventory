@@ -15,7 +15,8 @@ final class LabelScannerView: ExpoView, DataScannerViewControllerDelegate {
     recognizesMultipleItems: true,
     isHighFrameRateTrackingEnabled: false,
     isPinchToZoomEnabled: true,
-    isGuidanceEnabled: true,
+    // Off: Apple's hints like "Slow down" pop up whenever the camera moves and get in the way.
+    isGuidanceEnabled: false,
     isHighlightingEnabled: true
   )
   /// What was last sent for each code in view, so a code held still isn't sent many times a second.
