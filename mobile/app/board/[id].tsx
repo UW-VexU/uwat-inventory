@@ -42,6 +42,10 @@ function logScan(raw: string, result: string) {
   if (SCAN_LOG) void api('/api/debug/scan', { method: 'POST', body: { raw, result } }).catch(() => undefined);
 }
 
+/** What counts as a tap on the camera picture, rather than a pinch or a drag. */
+const TAP_MS = 400;
+const TAP_SLOP = 12;
+
 /** The phone can't hear the website's live feed, so it checks back this often while the board is open. */
 const REFRESH_MS = 15_000;
 
@@ -64,6 +68,7 @@ export default function CheckScreen() {
   const [otherCodeSeen, setOtherCodeSeen] = useState(false);
   const hintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const last = useRef({ code: '', at: 0 });
+  const cameraTouch = useRef<{ x: number; y: number; at: number; fingers: number } | null>(null);
   // Left uncontrolled on purpose: Bluetooth scanners type faster than React can re-render,
   // and setting the value on each key scrambles the order of the characters.
   const typed = useRef('');
@@ -393,28 +398,50 @@ export default function CheckScreen() {
           </View>
         ) : permission?.granted ? (
           <>
-            {live === null ? null : live && LabelScannerView ? (
-              <LabelScannerView
-                style={StyleSheet.absoluteFill}
-                torch={torch}
-                zoomed={closeUp}
-                onCode={({ nativeEvent }) => onBarcode(nativeEvent)}
-                onProblem={({ nativeEvent }) => setCameraProblem(nativeEvent.message)}
-              />
-            ) : (
-              <CameraView
-                style={StyleSheet.absoluteFill}
-                facing="back"
-                autofocus="on"
-                enableTorch={torch}
-                zoom={closeUp ? CLOSE_UP_ZOOM : 0}
-                // No 1D codes: DigiKey's two long barcodes hold a shipping tote and a label number, never
-                // the part, and the camera finds them before the square code. QR is for box labels.
-                barcodeScannerSettings={{ barcodeTypes: ['datamatrix', 'qr'] }}
-                onBarcodeScanned={({ data, type }) => onBarcode({ data, type })}
-                onMountError={({ message }) => setCameraProblem(message)}
-              />
-            )}
+            <View
+              style={StyleSheet.absoluteFill}
+              // A plain tap on the picture clears the card. Pinching to zoom and the tool buttons don't.
+              onTouchStart={({ nativeEvent }) => {
+                cameraTouch.current = { x: nativeEvent.pageX, y: nativeEvent.pageY, at: Date.now(), fingers: nativeEvent.touches.length };
+              }}
+              onTouchMove={({ nativeEvent }) => {
+                const touch = cameraTouch.current;
+                if (touch) touch.fingers = Math.max(touch.fingers, nativeEvent.touches.length);
+              }}
+              onTouchEnd={({ nativeEvent }) => {
+                const touch = cameraTouch.current;
+                cameraTouch.current = null;
+                if (!touch || touch.fingers > 1 || Date.now() - touch.at > TAP_MS) return;
+                if (Math.hypot(nativeEvent.pageX - touch.x, nativeEvent.pageY - touch.y) > TAP_SLOP) return;
+                setOutcome(null);
+              }}
+              onTouchCancel={() => {
+                cameraTouch.current = null;
+              }}
+            >
+              {live === null ? null : live && LabelScannerView ? (
+                <LabelScannerView
+                  style={StyleSheet.absoluteFill}
+                  torch={torch}
+                  zoomed={closeUp}
+                  onCode={({ nativeEvent }) => onBarcode(nativeEvent)}
+                  onProblem={({ nativeEvent }) => setCameraProblem(nativeEvent.message)}
+                />
+              ) : (
+                <CameraView
+                  style={StyleSheet.absoluteFill}
+                  facing="back"
+                  autofocus="on"
+                  enableTorch={torch}
+                  zoom={closeUp ? CLOSE_UP_ZOOM : 0}
+                  // No 1D codes: DigiKey's two long barcodes hold a shipping tote and a label number, never
+                  // the part, and the camera finds them before the square code. QR is for box labels.
+                  barcodeScannerSettings={{ barcodeTypes: ['datamatrix', 'qr'] }}
+                  onBarcodeScanned={({ data, type }) => onBarcode({ data, type })}
+                  onMountError={({ message }) => setCameraProblem(message)}
+                />
+              )}
+            </View>
             {live ? null : <View style={styles.reticle} pointerEvents="none" />}
             <View style={styles.cameraTools}>
               {canScanPhotos ? (
@@ -474,7 +501,6 @@ export default function CheckScreen() {
 
       <VerdictCard
         outcome={outcome}
-        onClear={() => setOutcome(null)}
         placed={scannedLine ? scannedLine.placed : null}
         onTogglePlaced={scannedLine ? () => togglePlaced(scannedLine) : undefined}
         onEditStock={scannedPartId ? () => setSheetPartId(scannedPartId) : null}

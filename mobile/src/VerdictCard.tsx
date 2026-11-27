@@ -135,7 +135,6 @@ function StockLine({ note }: { note: StockNote }) {
 
 interface Props {
   outcome: ScanOutcome | null;
-  onClear: () => void;
   /** Whether this board's part is ticked off as soldered. Null when the card isn't about one. */
   placed?: boolean | null;
   onTogglePlaced?: () => void;
@@ -156,7 +155,6 @@ const MAX_CHOICES = 6;
 
 export function VerdictCard({
   outcome,
-  onClear,
   placed = null,
   onTogglePlaced,
   onEditStock = null,
@@ -295,12 +293,9 @@ export function VerdictCard({
     );
   })();
 
-  return (
-    // Not one accessibility element, or iOS would hide the card's own buttons inside it.
-    <Pressable onPress={onClear} accessible={false}>
-      {body}
-    </Pressable>
-  );
+  // Stays put when tapped, so a stray tap doesn't lose a typed part. A new scan or entry replaces it,
+  // and tapping the camera picture clears it.
+  return body;
 }
 
 const styles = StyleSheet.create({
