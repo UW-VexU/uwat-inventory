@@ -1,4 +1,15 @@
-import { describeRole, friendlyNet, parseRefList, refKind, refKindName, type PlacementView } from './boards';
+import {
+  boardLines,
+  describeRole,
+  friendlyNet,
+  judgeScan,
+  parseRefList,
+  refKind,
+  refKindName,
+  type BoardLine,
+  type PlacementView,
+  type ScanJudgement,
+} from './boards';
 import { stockStatus, type PartSummary, type StockStatus } from './types';
 
 export interface PartFilters {
@@ -34,9 +45,20 @@ export function expandToken(token: string): string[] {
   if (splitResistance) forms.push(`${splitResistance[1]}.${splitResistance[3]}${splitResistance[2]}`);
 
   const ohms = /^(\d*\.?\d+)R$/.exec(token);
-  if (ohms) forms.push(`${ohms[1]} OHM`);
+  if (ohms) forms.push(`${ohms[1]} OHM`, `${ohms[1]}Ω`);
 
   return forms;
+}
+
+/**
+ * BOMs write values with a space, like "47 µF 50 V" or "2.49 kΩ", but people type 47u or 2.49k.
+ * Adds a copy of the text with those spaces taken out, so both are found. Takes uppercase text.
+ */
+function withJoinedValues(text: string): string {
+  const joined = text
+    .replace(/[µμΜ]/g, 'U')
+    .replace(/(\d)\s+(?=[PNUMKG]?(?:HZ|F|H|V|A|W|Ω)(?![A-Z]))/g, '$1');
+  return joined === text ? text : `${text} | ${joined}`;
 }
 
 function occursWhere(haystack: string, token: string, accept: (index: number) => boolean): boolean {
@@ -67,7 +89,7 @@ function containsToken(haystack: string, token: string): boolean {
 }
 
 function searchText(part: PartSummary): string {
-  return [
+  const text = [
     part.partNumber,
     part.mfrPartNumber,
     part.description,
@@ -80,6 +102,7 @@ function searchText(part: PartSummary): string {
     .filter(Boolean)
     .join(' | ')
     .toUpperCase();
+  return withJoinedValues(text);
 }
 
 function matchesQuery(part: PartSummary, tokens: string[][]): boolean {
@@ -161,7 +184,7 @@ export function buildFacets(parts: readonly PartSummary[]) {
 }
 
 function spotText(spot: PlacementView, all: readonly PlacementView[]): string {
-  return [
+  const text = [
     spot.ref,
     refKindName(refKind(spot.ref)),
     describeRole(spot, all),
@@ -178,6 +201,7 @@ function spotText(spot: PlacementView, all: readonly PlacementView[]): string {
     .filter(Boolean)
     .join(' | ')
     .toUpperCase();
+  return withJoinedValues(text);
 }
 
 /**
@@ -197,11 +221,56 @@ export function findSpots(spots: readonly PlacementView[], query: string, kind: 
   const fitted = pool.filter((spot) => !spot.dnp);
   if (!trimmed) return kind ? fitted.map((spot) => spot.ref) : [];
 
-  const tokens = trimmed.toUpperCase().split(/\s+/).filter(Boolean).map(expandToken);
-  return fitted
+  return matchingSpots(fitted, spots, trimmed);
+}
+
+/** Spots whose value, description, numbers, role or nets hold every word. */
+function matchingSpots(pool: readonly PlacementView[], all: readonly PlacementView[], text: string): string[] {
+  const tokens = text.toUpperCase().split(/\s+/).filter(Boolean).map(expandToken);
+  return pool
     .filter((spot) => {
-      const haystack = spotText(spot, spots);
+      const haystack = spotText(spot, all);
       return tokens.every((forms) => forms.some((form) => containsToken(haystack, form)));
     })
     .map((spot) => spot.ref);
+}
+
+/** The board's parts that typed words describe, like "TVS diode", "INA226" or "47u 1206", in board order. */
+export function findTypedLines(spots: readonly PlacementView[], text: string): BoardLine[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  // Always as words: a name like INA226 has the shape of a spot, but spots are dealt with before this.
+  const refs = new Set(matchingSpots(spots.filter((spot) => !spot.dnp), spots, trimmed));
+  if (refs.size === 0) return [];
+  return boardLines(spots).filter((line) => line.refs.some((ref) => refs.has(ref)));
+}
+
+/** A line picked by hand, judged as if its spots had been typed. */
+export function judgeLine(line: BoardLine, spots: readonly PlacementView[]): ScanJudgement | null {
+  return judgeScan(line.refs.join(', '), spots, { typed: true });
+}
+
+export type TypedJudgement =
+  | { kind: 'judged'; judged: ScanJudgement }
+  /** The words fit more than one part on the board, so someone has to say which. */
+  | { kind: 'choose'; lines: BoardLine[] }
+  | { kind: 'none' };
+
+/**
+ * What typing on a board screen means. A spot or a part number counts like a scanned label.
+ * Words from a part's name find its line, with a choice when they fit several.
+ */
+export function judgeTyped(text: string, spots: readonly PlacementView[]): TypedJudgement {
+  const judged = judgeScan(text, spots, { typed: true });
+  if (judged && judged.verdict.kind !== 'not-here') return { kind: 'judged', judged };
+
+  // Before taking it as a number for some other board, see whether it names a part on this one.
+  const lines = findTypedLines(spots, text);
+  const [only] = lines;
+  if (lines.length === 1 && only) {
+    const picked = judgeLine(only, spots);
+    if (picked) return { kind: 'judged', judged: picked };
+  }
+  if (lines.length > 1) return { kind: 'choose', lines };
+  return judged ? { kind: 'judged', judged } : { kind: 'none' };
 }

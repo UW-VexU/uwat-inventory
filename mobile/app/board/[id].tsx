@@ -1,7 +1,9 @@
 import {
   boardLines,
   classifyScan,
+  judgeLine,
   judgeScan,
+  judgeTyped,
   type BagLabel,
   type BoardDetail,
   type BoardLine,
@@ -9,6 +11,7 @@ import {
   type BoardUse,
   type PartSummary,
   type PlacementView,
+  type ScanJudgement,
   type StockNote,
   type TypedPart,
 } from '@uwat/shared';
@@ -118,6 +121,16 @@ export default function CheckScreen() {
   const typedPart =
     outcome?.kind === 'judged' && (!outcome.stock || outcome.stock.state === 'failed') ? outcome.typed : null;
   const awaitingQuantity = typedPart !== null;
+  // Typing can't say which bag is in hand, so a typed part shows what's already in stock and where.
+  const typedHave = useMemo(() => {
+    if (!typedPart || !verdict || verdict.kind === 'not-here') return null;
+    const line = lines.find((each) => each.key === verdict.line.key) ?? verdict.line;
+    if (line.stock <= 0) return null;
+    const boxes = new Set(
+      placements.filter((spot) => line.refs.includes(spot.ref)).flatMap((spot) => spot.part?.boxes ?? []),
+    );
+    return { total: line.stock, boxes: [...boxes].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) };
+  }, [typedPart, verdict, lines, placements]);
   const scannedPartId =
     (stockNote?.state === 'added' || stockNote?.state === 'already' ? stockNote.partId : null) ?? scannedLine?.partId ?? null;
 
@@ -207,23 +220,9 @@ export default function CheckScreen() {
     [id, load],
   );
 
-  const runScan = useCallback(
-    (raw: string, source: 'camera' | 'photo' | 'typed') => {
-      const judged = judgeScan(raw, placements, { typed: source === 'typed' });
-      if (!judged && source === 'camera') {
-        logScan(raw, 'ignored');
-        setOtherCodeSeen(true);
-        if (hintTimer.current) clearTimeout(hintTimer.current);
-        hintTimer.current = setTimeout(() => setOtherCodeSeen(false), REPEAT_HOLD_MS);
-        return;
-      }
-      if (!judged) {
-        setOutcome({ kind: 'unreadable', raw });
-        logScan(raw, 'unreadable');
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        return;
-      }
-
+  /** Shows what a scan or a typed entry turned out to be, and sends a new bag to stock. */
+  const showJudged = useCallback(
+    (judged: ScanJudgement, raw: string) => {
       const { bag, code, quantity } = judged;
       logScan(raw, judged.verdict.kind);
       const read = classifyScan(raw);
@@ -257,6 +256,56 @@ export default function CheckScreen() {
       setSide(onTop * 2 >= refs.length ? 'top' : 'bottom');
     },
     [addToStock, placements],
+  );
+
+  /** Typing goes where a scan would: a spot, a part number, or words from a part's name. */
+  const runTyped = useCallback(
+    (text: string) => {
+      const typedResult = judgeTyped(text, placements);
+      if (typedResult.kind === 'judged') {
+        showJudged(typedResult.judged, text);
+        return;
+      }
+      logScan(text, typedResult.kind === 'choose' ? 'typed, several parts' : 'typed, no match');
+      if (typedResult.kind === 'choose') {
+        setOutcome({ kind: 'choose', text, lines: typedResult.lines });
+        void Haptics.selectionAsync();
+      } else {
+        setOutcome({ kind: 'no-match', text });
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      }
+    },
+    [placements, showJudged],
+  );
+
+  /** One part picked from the list typed words gave. It counts as if its spots had been typed. */
+  const chooseLine = useCallback(
+    (line: BoardLine) => {
+      const judged = judgeLine(line, placements);
+      if (judged) showJudged(judged, line.refs.join(', '));
+    },
+    [placements, showJudged],
+  );
+
+  const runScan = useCallback(
+    (raw: string, source: 'camera' | 'photo') => {
+      const judged = judgeScan(raw, placements);
+      if (!judged && source === 'camera') {
+        logScan(raw, 'ignored');
+        setOtherCodeSeen(true);
+        if (hintTimer.current) clearTimeout(hintTimer.current);
+        hintTimer.current = setTimeout(() => setOtherCodeSeen(false), REPEAT_HOLD_MS);
+        return;
+      }
+      if (!judged) {
+        setOutcome({ kind: 'unreadable', raw });
+        logScan(raw, 'unreadable');
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+        return;
+      }
+      showJudged(judged, raw);
+    },
+    [placements, showJudged],
   );
 
   const onBarcode = useCallback(
@@ -295,7 +344,7 @@ export default function CheckScreen() {
     if (!text) return;
     typed.current = '';
     setEntry((count) => count + 1);
-    runScan(text, 'typed');
+    runTyped(text);
   };
 
   if (problem) {
@@ -408,8 +457,8 @@ export default function CheckScreen() {
 
       <TextInput
         key={entry}
-        // Ready for the next code, unless a typed one is waiting for its quantity.
-        autoFocus={entry > 0 && !awaitingQuantity}
+        // Ready for the next code, unless a typed one is waiting for its quantity or a pick from a list.
+        autoFocus={entry > 0 && !awaitingQuantity && outcome?.kind !== 'choose'}
         style={styles.input}
         onChangeText={(text) => {
           typed.current = text;
@@ -418,7 +467,7 @@ export default function CheckScreen() {
         returnKeyType="search"
         autoCapitalize="characters"
         autoCorrect={false}
-        placeholder="Or type a part number, or a spot like U2"
+        placeholder="Or type a spot like U2, a part number or name"
         placeholderTextColor={colours.faint}
         accessibilityLabel="Type a part number or spot"
       />
@@ -435,6 +484,8 @@ export default function CheckScreen() {
             ? (quantity) => addTyped(outcome.code, typedPart, quantity, verdict?.kind === 'fits' ? verdict.line.refs : null)
             : null
         }
+        have={typedHave}
+        onChoose={chooseLine}
       />
 
       <View style={styles.board}>

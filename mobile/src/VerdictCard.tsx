@@ -1,4 +1,4 @@
-import { formatRefs, type BoardUse, type ScanVerdict, type StockNote, type TypedPart } from '@uwat/shared';
+import { formatRefs, type BoardLine, type BoardUse, type ScanVerdict, type StockNote, type TypedPart } from '@uwat/shared';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { BagHome } from './BagHome';
@@ -16,6 +16,10 @@ export type ScanOutcome =
       typed: TypedPart | null;
     }
   | { kind: 'unreadable'; raw: string }
+  // Typed words that fit more than one part on the board.
+  | { kind: 'choose'; text: string; lines: BoardLine[] }
+  // Typed text that matches nothing on the board.
+  | { kind: 'no-match'; text: string }
   // A photo with no square code in it, or one the phone couldn't open.
   | { kind: 'no-code'; reason: string | null };
 
@@ -59,7 +63,15 @@ function Card({
 }
 
 /** Stands in for the quantity a label would have carried. */
-function QuantityPrompt({ onAdd }: { onAdd: (quantity: number) => void }) {
+function QuantityPrompt({
+  onAdd,
+  label,
+  autoFocus,
+}: {
+  onAdd: (quantity: number) => void;
+  label: string;
+  autoFocus: boolean;
+}) {
   const [text, setText] = useState('');
   const quantity = /^\d+$/.test(text) && Number(text) > 0 ? Number(text) : null;
   const add = () => {
@@ -72,12 +84,12 @@ function QuantityPrompt({ onAdd }: { onAdd: (quantity: number) => void }) {
         value={text}
         onChangeText={(next) => setText(next.replace(/\D/g, ''))}
         keyboardType="number-pad"
-        placeholder="How many in this bag?"
+        placeholder={label}
         placeholderTextColor={colours.faint}
-        accessibilityLabel="How many in this bag?"
+        accessibilityLabel={label}
         returnKeyType="done"
         onSubmitEditing={add}
-        autoFocus
+        autoFocus={autoFocus}
       />
       <Pressable onPress={add} disabled={quantity === null} style={[styles.promptButton, quantity === null && styles.promptOff]} accessibilityRole="button">
         <Text style={styles.promptButtonText}>Add to stock</Text>
@@ -133,7 +145,14 @@ interface Props {
   onStockChanged?: () => void;
   /** For a typed number: adds it to stock once its quantity is in. */
   onAddTyped?: ((quantity: number) => void) | null;
+  /** What's already in stock of a typed part, and where, since typing can't say which bag is in hand. */
+  have?: { total: number; boxes: string[] } | null;
+  /** Picks one of several parts that typed words fit. */
+  onChoose?: (line: BoardLine) => void;
 }
+
+/** More than this and the list would push the board off the screen. */
+const MAX_CHOICES = 6;
 
 export function VerdictCard({
   outcome,
@@ -143,11 +162,29 @@ export function VerdictCard({
   onEditStock = null,
   onStockChanged,
   onAddTyped = null,
+  have = null,
+  onChoose,
 }: Props) {
   if (!outcome) return null;
   const editStock = onEditStock ? <Action label="Edit stock" onPress={onEditStock} /> : null;
-  // Keyed by the code, so a new typed number starts with an empty box.
-  const prompt = onAddTyped && outcome.kind === 'judged' ? <QuantityPrompt key={outcome.code} onAdd={onAddTyped} /> : null;
+  // Keyed by the code, so a new typed number starts with an empty box. A part already in stock
+  // may just be looked up, so its box waits to be tapped instead of raising the keyboard.
+  const prompt =
+    onAddTyped && outcome.kind === 'judged' ? (
+      <>
+        {have ? (
+          <Text style={styles.have}>
+            {have.total} in stock{have.boxes.length > 0 ? `, in ${have.boxes.join(', ')}` : ', not in a box'}.
+          </Text>
+        ) : null}
+        <QuantityPrompt
+          key={outcome.code}
+          onAdd={onAddTyped}
+          label={have ? 'New bag? How many in it?' : 'How many in this bag?'}
+          autoFocus={!have}
+        />
+      </>
+    ) : null;
 
   const body = (() => {
     if (outcome.kind === 'no-code') {
@@ -156,6 +193,43 @@ export function VerdictCard({
           <Text style={styles.note}>
             {outcome.reason ?? 'Take it again with the square code flat, sharp and filling more of the picture.'}
           </Text>
+        </Card>
+      );
+    }
+    if (outcome.kind === 'no-match') {
+      return (
+        <Card tone={colours.white} title="Nothing matches">
+          <Text style={styles.note} numberOfLines={3}>
+            No part on this board matches "{outcome.text}". Try a spot like U2, a part number, or words from its name.
+          </Text>
+        </Card>
+      );
+    }
+    if (outcome.kind === 'choose') {
+      const shown = outcome.lines.slice(0, MAX_CHOICES);
+      const more = outcome.lines.length - shown.length;
+      return (
+        <Card tone={colours.gold} title="Which one?">
+          <Text style={styles.note}>
+            "{outcome.text}" fits {count(outcome.lines.length, 'part')} on this board.
+          </Text>
+          {shown.map((line) => (
+            <Pressable
+              key={line.key}
+              style={styles.choice}
+              onPress={() => onChoose?.(line)}
+              accessibilityRole="button"
+              accessibilityLabel={`${line.value ?? line.mfrPartNumber ?? line.partNumber}, ${formatRefs(line.refs)}`}
+            >
+              <Text style={styles.choiceValue} numberOfLines={1}>
+                {line.value ?? line.mfrPartNumber ?? line.partNumber}
+              </Text>
+              <Text style={styles.choiceRefs} numberOfLines={1}>
+                {formatRefs(line.refs)}
+              </Text>
+            </Pressable>
+          ))}
+          {more > 0 ? <Text style={styles.note}>And {more} more. Add a word to narrow it down.</Text> : null}
         </Card>
       );
     }
@@ -236,6 +310,19 @@ const styles = StyleSheet.create({
   spots: { marginTop: 3, color: colours.white, fontFamily: fonts.bold, fontSize: 15 },
   note: { color: colours.muted, fontFamily: fonts.body, fontSize: 14 },
   stock: { marginTop: 6, fontFamily: fonts.bold, fontSize: 14 },
+  have: { marginTop: 6, color: colours.gold, fontFamily: fonts.bold, fontSize: 14 },
+  choice: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 10,
+    marginTop: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderWidth: 1,
+    borderColor: colours.lineStrong,
+  },
+  choiceValue: { flexShrink: 1, color: colours.white, fontFamily: fonts.bold, fontSize: 15 },
+  choiceRefs: { flex: 1, textAlign: 'right', color: colours.muted, fontFamily: fonts.body, fontSize: 14 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   prompt: { flexDirection: 'row', gap: 6, marginTop: 8 },
   promptInput: {

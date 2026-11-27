@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildFacets, expandToken, filterParts } from '../src/search';
+import type { PlacementView } from '../src/boards';
+import { buildFacets, expandToken, filterParts, findTypedLines, judgeTyped } from '../src/search';
 import type { PartSummary } from '../src/types';
 import { stockStatus } from '../src/types';
 
@@ -151,5 +152,116 @@ describe('stockStatus', () => {
     expect(stockStatus({ total: 5, minQty: 5 })).toBe('low');
     expect(stockStatus({ total: 6, minQty: 5 })).toBe('ok');
     expect(stockStatus({ total: 6, minQty: null })).toBe('ok');
+  });
+});
+
+describe('values written with a space', () => {
+  const ceramic = part({ description: 'Ceramic capacitor, 10 µF 50 V X7R, 1210', category: 'Capacitors' });
+  const decoupling = part({ description: 'Decoupling capacitor, 0.1 µF 50 V X7R, 0805', category: 'Capacitors' });
+  const feedback = part({ description: 'RFBB, sets 5.0 V out, 2.49 kΩ 1%, 0805', category: 'Resistors' });
+  const shunt = part({ description: 'Current shunt, 20 mΩ 1%, metal strip, 1206', category: 'Resistors' });
+  const bom = [ceramic, decoupling, feedback, shunt];
+
+  it('finds them the way people type them', () => {
+    expect(ids(filterParts(bom, { query: '10u' }))).toEqual([ceramic.id]);
+    expect(ids(filterParts(bom, { query: '10uf 50v' }))).toEqual([ceramic.id]);
+    expect(ids(filterParts(bom, { query: '100n' }))).toEqual([decoupling.id]);
+    expect(ids(filterParts(bom, { query: '2.49k' }))).toEqual([feedback.id]);
+    expect(ids(filterParts(bom, { query: '2k49' }))).toEqual([feedback.id]);
+  });
+
+  it('still keeps values apart', () => {
+    expect(ids(filterParts(bom, { query: '1u' }))).toEqual([]);
+    expect(ids(filterParts(bom, { query: '0v' }))).toEqual([]);
+  });
+
+  it('still finds the spaced form', () => {
+    expect(ids(filterParts(bom, { query: '20 mΩ' }))).toEqual([shunt.id]);
+  });
+});
+
+describe('typing on a board screen', () => {
+  const view = (ref: string, extra: Partial<PlacementView>): PlacementView => ({
+    ref,
+    side: 'top',
+    x: 0,
+    y: 0,
+    pads: [],
+    packageGuess: null,
+    dnp: false,
+    value: null,
+    bomDescription: null,
+    bomPartNumber: null,
+    bomMfrNumber: null,
+    part: null,
+    ...extra,
+  });
+  const monitor = {
+    value: 'INA226AIDGSR',
+    bomDescription: 'Current and voltage monitor, I2C, 0 to 36 V bus, VSSOP-10',
+    bomPartNumber: '296-29034-1-ND',
+    bomMfrNumber: 'INA226AIDGSR',
+  };
+  const tvs = {
+    value: 'SMBJ16A',
+    bomDescription: 'TVS diode, 16 V standoff, about 26 V clamp, unidirectional, SMB',
+    bomPartNumber: 'SMBJ16ALFCT-ND',
+    bomMfrNumber: 'SMBJ16A',
+  };
+  const bulk = {
+    value: '47 µF 50 V',
+    bomDescription: 'Bulk input capacitor, aluminum electrolytic, 47 µF 50 V, 6.3 mm radial',
+    bomPartNumber: 'P124235-ND',
+    bomMfrNumber: 'EEU-FR1H470',
+  };
+  const ceramic = {
+    value: '47 µF 10 V',
+    bomDescription: 'Ceramic capacitor, 47 µF 10 V X5R, 1206',
+    bomPartNumber: '490-5528-1-ND',
+    bomMfrNumber: 'GRM31CR61A476ME15L',
+  };
+  const spots = [
+    view('U2', monitor),
+    view('U3', monitor),
+    view('D1', tvs),
+    view('C1', bulk),
+    view('C4', ceramic),
+    view('C5', ceramic),
+  ];
+
+  it('takes a spot like a scan of its bag', () => {
+    const typed = judgeTyped('u3', spots);
+    expect(typed.kind).toBe('judged');
+    if (typed.kind !== 'judged') return;
+    expect(typed.judged.verdict.kind).toBe('fits');
+    expect(typed.judged.typed).toEqual({ partNumber: '296-29034-1-ND', mfrPartNumber: 'INA226AIDGSR' });
+  });
+
+  it('finds a part from words in its name', () => {
+    const typed = judgeTyped('TVS diode', spots);
+    expect(typed.kind === 'judged' && typed.judged.verdict.kind === 'fits' && typed.judged.verdict.line.refs).toEqual(['D1']);
+  });
+
+  it('finds a part from the start of its number rather than calling it another board\'s', () => {
+    const typed = judgeTyped('INA226', spots);
+    expect(typed.kind === 'judged' && typed.judged.verdict.kind === 'fits' && typed.judged.verdict.line.refs).toEqual(['U2', 'U3']);
+  });
+
+  it('asks which one when the words fit several parts', () => {
+    const typed = judgeTyped('47u', spots);
+    expect(typed.kind).toBe('choose');
+    if (typed.kind !== 'choose') return;
+    expect(typed.lines.map((line) => line.refs)).toEqual([['C1'], ['C4', 'C5']]);
+    expect(judgeTyped('47u 1206', spots)).toMatchObject({ kind: 'judged', judged: { verdict: { kind: 'fits' } } });
+  });
+
+  it('still takes an unknown part number as a part for another board', () => {
+    const typed = judgeTyped('LM2596S-5.0', spots);
+    expect(typed.kind === 'judged' && typed.judged.verdict.kind).toBe('not-here');
+  });
+
+  it('says so when nothing matches', () => {
+    expect(judgeTyped('banana', spots)).toEqual({ kind: 'none' });
+    expect(findTypedLines(spots, 'banana')).toEqual([]);
   });
 });
