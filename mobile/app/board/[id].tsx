@@ -141,8 +141,11 @@ export default function CheckScreen() {
     [id, load],
   );
 
-  /** Every real bag label that gets scanned goes into the inventory, whichever board it's for. */
-  const addToStock = useCallback((code: string, raw: string, label: BagLabel): StockNote => {
+  /**
+   * Every real bag label that gets scanned goes into the inventory, whichever board it's for. A new
+   * bag that fits this board has already given up the parts for it, so those come straight off.
+   */
+  const addToStock = useCallback((code: string, raw: string, label: BagLabel, refs: string[] | null): StockNote => {
     const key = label.labelKey ?? raw;
     const earlier = sent.current.get(key);
     if (earlier && earlier.note.state !== 'failed') return earlier.note;
@@ -153,7 +156,7 @@ export default function CheckScreen() {
       setOutcome((current) => (current?.kind === 'judged' && current.code === code ? { ...current, stock: note } : current));
     };
     sent.current.set(key, { requestId, note: { state: 'adding' } });
-    api<{ part: PartSummary; bagId: string }>('/api/intake', {
+    api<{ part: PartSummary; bagId: string; used: number }>('/api/intake', {
       method: 'POST',
       body: {
         partNumber: label.partNumber,
@@ -161,11 +164,12 @@ export default function CheckScreen() {
         quantity: label.quantity ?? 0,
         project: label.project,
         labelKey: label.labelKey,
+        ...(refs ? { board: { id, refs } } : {}),
         requestId,
       },
     })
-      .then(({ part, bagId }) => {
-        settle({ state: 'added', total: part.total, partId: part.id, bagId });
+      .then(({ part, bagId, used }) => {
+        settle({ state: 'added', total: part.total, partId: part.id, bagId, used });
         // Picks up the new stock on this board's spots and checklist.
         load();
       })
@@ -181,26 +185,26 @@ export default function CheckScreen() {
         else settle({ state: 'failed', message: (error as Error).message });
       });
     return { state: 'adding' };
-  }, [load]);
+  }, [id, load]);
 
   /** A typed number has no quantity on it, so it's added once someone says how many are in the bag. */
   const addTyped = useCallback(
-    (code: string, typed: TypedPart, quantity: number) => {
+    (code: string, typed: TypedPart, quantity: number, refs: string[] | null) => {
       const settle = (note: StockNote) =>
         setOutcome((current) => (current?.kind === 'judged' && current.code === code ? { ...current, stock: note } : current));
       settle({ state: 'adding' });
-      api<{ part: PartSummary; bagId: string }>('/api/intake', {
+      api<{ part: PartSummary; bagId: string; used: number }>('/api/intake', {
         method: 'POST',
-        body: { ...typed, quantity, requestId: newRequestId() },
+        body: { ...typed, quantity, ...(refs ? { board: { id, refs } } : {}), requestId: newRequestId() },
       })
-        .then(({ part, bagId }) => {
-          settle({ state: 'added', total: part.total, partId: part.id, bagId });
+        .then(({ part, bagId, used }) => {
+          settle({ state: 'added', total: part.total, partId: part.id, bagId, used });
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           load();
         })
         .catch((error: Error) => settle({ state: 'failed', message: error.message }));
     },
-    [load],
+    [id, load],
   );
 
   const runScan = useCallback(
@@ -224,7 +228,8 @@ export default function CheckScreen() {
       logScan(raw, judged.verdict.kind);
       const read = classifyScan(raw);
       // The server answers well after this render, so its result lands on this scan's card.
-      const stock = read.kind === 'bag' ? addToStock(code, raw, read.label) : null;
+      const fitsRefs = judged.verdict.kind === 'fits' ? judged.verdict.line.refs : null;
+      const stock = read.kind === 'bag' ? addToStock(code, raw, read.label, fitsRefs) : null;
       setOutcome({ kind: 'judged', code, quantity, verdict: judged.verdict, otherBoards: null, stock, typed: judged.typed });
 
       if (judged.verdict.kind === 'not-here') {
@@ -427,7 +432,7 @@ export default function CheckScreen() {
         onStockChanged={load}
         onAddTyped={
           typedPart && outcome?.kind === 'judged'
-            ? (quantity) => addTyped(outcome.code, typedPart, quantity)
+            ? (quantity) => addTyped(outcome.code, typedPart, quantity, verdict?.kind === 'fits' ? verdict.line.refs : null)
             : null
         }
       />

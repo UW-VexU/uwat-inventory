@@ -72,7 +72,8 @@ export interface InventorySnapshot {
 /** What happened to a scanned bag label in the inventory. Typed part numbers aren't bags, so they get none. */
 export type StockNote =
   | { state: 'adding' }
-  | { state: 'added'; total: number; partId: string; bagId: string }
+  /** used: how many of the bag went straight onto the board it was scanned on. */
+  | { state: 'added'; total: number; partId: string; bagId: string; used: number }
   | { state: 'already'; partId: string | null; bagId: string | null }
   | { state: 'failed'; message: string };
 

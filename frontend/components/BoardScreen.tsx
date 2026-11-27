@@ -168,9 +168,12 @@ export function BoardScreen() {
     setScan(null);
   };
 
-  /** Every real bag label scanned here goes into the inventory, whichever board it's for. */
+  /**
+   * Every real bag label scanned here goes into the inventory, whichever board it's for. A new bag
+   * that fits this board has already given up the parts for it, so those come straight off.
+   */
   const addToStock = useCallback(
-    (scanId: number, raw: string, label: BagLabel): StockNote => {
+    (scanId: number, raw: string, label: BagLabel, refs: string[] | null): StockNote => {
       const key = label.labelKey ?? raw;
       const earlier = sent.current.get(key);
       if (earlier && earlier.note.state !== 'failed') return earlier.note;
@@ -181,7 +184,7 @@ export function BoardScreen() {
         setScan((current) => (current?.id === scanId ? { ...current, stock: note } : current));
       };
       sent.current.set(key, { requestId, note: { state: 'adding' } });
-      api<{ part: PartSummary; bagId: string }>('/api/intake', {
+      api<{ part: PartSummary; bagId: string; used: number }>('/api/intake', {
         method: 'POST',
         body: {
           partNumber: label.partNumber,
@@ -189,11 +192,12 @@ export function BoardScreen() {
           quantity: label.quantity ?? 0,
           project: label.project,
           labelKey: label.labelKey,
+          ...(refs ? { board: { id, refs } } : {}),
           requestId,
         },
       })
-        .then(({ part, bagId }) => {
-          settle({ state: 'added', total: part.total, partId: part.id, bagId });
+        .then(({ part, bagId, used }) => {
+          settle({ state: 'added', total: part.total, partId: part.id, bagId, used });
           applyPart(part);
           void load();
         })
@@ -210,27 +214,27 @@ export function BoardScreen() {
         });
       return { state: 'adding' };
     },
-    [applyPart, load],
+    [applyPart, id, load],
   );
 
   /** A typed number has no quantity on it, so it's added once someone says how many are in the bag. */
   const addTyped = useCallback(
-    async (scanId: number, typed: TypedPart, quantity: number) => {
+    async (scanId: number, typed: TypedPart, quantity: number, refs: string[] | null) => {
       const settle = (note: StockNote) => setScan((current) => (current?.id === scanId ? { ...current, stock: note } : current));
       settle({ state: 'adding' });
       try {
-        const { part, bagId } = await api<{ part: PartSummary; bagId: string }>('/api/intake', {
+        const { part, bagId, used } = await api<{ part: PartSummary; bagId: string; used: number }>('/api/intake', {
           method: 'POST',
-          body: { ...typed, quantity, requestId: newRequestId() },
+          body: { ...typed, quantity, ...(refs ? { board: { id, refs } } : {}), requestId: newRequestId() },
         });
-        settle({ state: 'added', total: part.total, partId: part.id, bagId });
+        settle({ state: 'added', total: part.total, partId: part.id, bagId, used });
         applyPart(part);
         await load();
       } catch (error) {
         settle({ state: 'failed', message: errorMessage(error) });
       }
     },
-    [applyPart, load],
+    [applyPart, id, load],
   );
 
   /** Judges a scanned or typed code against this board. False means it wasn't a part code at all. */
@@ -242,7 +246,7 @@ export function BoardScreen() {
       const { bag, verdict } = judged;
       const scanId = Date.now();
       const read = classifyScan(raw);
-      const stock = read.kind === 'bag' ? addToStock(scanId, raw, read.label) : null;
+      const stock = read.kind === 'bag' ? addToStock(scanId, raw, read.label, verdict.kind === 'fits' ? verdict.line.refs : null) : null;
       const result: ScanResult = {
         id: scanId,
         code: judged.code,
@@ -514,7 +518,12 @@ export function BoardScreen() {
           placed={scannedLine ? scannedLine.placed : null}
           onTogglePlaced={scannedLine ? () => void togglePlaced(scannedLine) : undefined}
           partId={scannedPartId}
-          onAddTyped={typedPart ? (quantity) => void addTyped(scan.id, typedPart, quantity) : null}
+          onAddTyped={
+            typedPart
+              ? (quantity) =>
+                  void addTyped(scan.id, typedPart, quantity, scan.verdict.kind === 'fits' ? scan.verdict.line.refs : null)
+              : null
+          }
         />
       ) : null}
 

@@ -169,7 +169,12 @@ function QuantityPrompt({ onAdd }: { onAdd: (quantity: number) => void }) {
 function StockLine({ note }: { note: StockNote }) {
   const text = {
     adding: 'Adding to stock…',
-    added: note.state === 'added' ? `Added to stock. ${formatNumber(note.total)} in stock now.` : '',
+    added:
+      note.state !== 'added'
+        ? ''
+        : note.used > 0
+          ? `Added to stock. ${formatNumber(note.used)} went on this board, so ${formatNumber(note.total)} in stock now.`
+          : `Added to stock. ${formatNumber(note.total)} in stock now.`,
     already: 'Already added to stock.',
     failed: note.state === 'failed' ? `Not added to stock. ${note.message}` : '',
   }[note.state];

@@ -127,6 +127,96 @@ describe('adding bags', () => {
   });
 });
 
+describe('adding a bag while building a board', () => {
+  /** R1–R3 want the op amp, R4 is left empty, R5 is already soldered, and R6 is another part. */
+  async function stellaNova() {
+    const spot = (ref: string, extra: object = {}) => ({
+      ref,
+      side: 'top',
+      x: 0,
+      y: 0,
+      pads: [],
+      bomPartNumber: OPAMP.partNumber,
+      ...extra,
+    });
+    const board = await prisma.board.create({
+      data: {
+        name: 'Stella Nova',
+        widthMm: 10,
+        heightMm: 10,
+        topSvg: '',
+        bottomSvg: '',
+        placements: {
+          create: [
+            spot('R1'),
+            spot('R2'),
+            spot('R3'),
+            spot('R4', { dnp: true }),
+            spot('R5', { placedAt: new Date() }),
+            spot('R6', { bomPartNumber: 'OTHER-ND' }),
+          ],
+        },
+      },
+    });
+    return { id: board.id, refs: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6'] };
+  }
+
+  it("takes out the parts for the board's spots that still need them", async () => {
+    const client = await signIn();
+    const board = await stellaNova();
+
+    const response = await client.post('/api/intake', { ...OPAMP, quantity: 100, board });
+
+    expect(response.status).toBe(201);
+    expect(response.body.used).toBe(3);
+    expect(response.body.part.total).toBe(97);
+    const events = await prisma.stockEvent.findMany({ orderBy: { createdAt: 'asc' } });
+    expect(events.map(({ type, delta, quantityAfter }) => ({ type, delta, quantityAfter }))).toEqual([
+      { type: 'INTAKE', delta: 100, quantityAfter: 100 },
+      { type: 'TAKE', delta: -3, quantityAfter: 97 },
+    ]);
+    expect(events[1]?.note).toBe('On Stella Nova: R1, R2, R3');
+  });
+
+  it('takes them once, however often the bag is sent or scanned', async () => {
+    const client = await signIn();
+    const board = await stellaNova();
+    const body = { ...OPAMP, quantity: 100, labelKey: 'label-1', board, requestId: 'intake-board-1' };
+
+    await client.post('/api/intake', body);
+    const retry = await client.post('/api/intake', body);
+    const rescan = await client.post('/api/intake', { ...body, requestId: 'intake-board-2' });
+
+    expect(retry.body).toMatchObject({ used: 3, part: { total: 97 } });
+    expect(rescan.status).toBe(409);
+    expect((await client.get('/api/inventory')).body.parts[0].total).toBe(97);
+  });
+
+  it("can't take more than the bag holds", async () => {
+    const client = await signIn();
+    const response = await client.post('/api/intake', { ...OPAMP, quantity: 2, board: await stellaNova() });
+    expect(response.body).toMatchObject({ used: 2, part: { total: 0 } });
+  });
+
+  it('leaves the bag whole when it was added away from a board', async () => {
+    const client = await signIn();
+    await stellaNova();
+    const response = await client.post('/api/intake', { ...OPAMP, quantity: 100 });
+    expect(response.body).toMatchObject({ used: 0, part: { total: 100 } });
+  });
+
+  it('takes nothing for another board, or for spots that are all done', async () => {
+    const client = await signIn();
+    const { id } = await stellaNova();
+    const done = await client.post('/api/intake', { ...OPAMP, quantity: 100, board: { id, refs: ['R4', 'R5', 'R6'] } });
+    const elsewhere = await client.post('/api/intake', { ...OPAMP, quantity: 100, board: { id: 'nope', refs: ['R1'] } });
+
+    expect(done.body.used).toBe(0);
+    expect(elsewhere.body.used).toBe(0);
+    expect((await client.get('/api/inventory')).body.parts[0].total).toBe(200);
+  });
+});
+
 describe('editing parts', () => {
   it('saves changes', async () => {
     const client = await signIn();

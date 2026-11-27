@@ -106,7 +106,12 @@ function StockLine({ note }: { note: StockNote }) {
       case 'adding':
         return [colours.muted, 'Adding to stock…'];
       case 'added':
-        return [colours.gold, `Added to stock. ${note.total} in stock now.`];
+        return [
+          colours.gold,
+          note.used > 0
+            ? `Added to stock. ${note.used} went on this board, so ${note.total} in stock now.`
+            : `Added to stock. ${note.total} in stock now.`,
+        ];
       case 'already':
         return [colours.muted, 'Already added to stock.'];
       case 'failed':

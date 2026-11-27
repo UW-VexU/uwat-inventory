@@ -49,6 +49,8 @@ const intakeBody = z.object({
   minQty: z.number().int().min(0).nullish(),
   labelKey: optionalText(200),
   force: z.boolean().optional(),
+  /** Scanned while building this board, for these spots. Their parts are already out of the bag. */
+  board: z.object({ id: z.string(), refs: z.array(z.string().max(32)).min(1).max(2000) }).optional(),
   requestId,
 });
 
@@ -253,6 +255,51 @@ async function claimWaitingSpots(tx: Tx, part: { id: string; partNumber: string 
   }
 }
 
+const boardRequestId = (requestId: string) => `${requestId}:board`;
+
+/**
+ * A bag scanned while building a board has already given up that board's parts, so they come
+ * straight back out. Only spots not yet ticked off count: a ticked one was filled from another bag.
+ */
+async function takeForBoard(
+  tx: Tx,
+  board: { id: string; refs: string[] },
+  part: { id: string; partNumber: string | null; mfrPartNumber: string | null },
+  bag: { id: string; quantity: number; boxCode: string | null },
+  actor: { userId: string; requestId: string | undefined },
+): Promise<number> {
+  const spots = await tx.placement.findMany({
+    where: {
+      boardId: board.id,
+      ref: { in: board.refs },
+      dnp: false,
+      placedAt: null,
+      OR: [{ partId: part.id }, ...sameNumber(part.partNumber, part.mfrPartNumber)],
+    },
+    select: { ref: true, board: { select: { name: true } } },
+  });
+  const refs = spots.map((spot) => spot.ref).sort(compareRefs).slice(0, bag.quantity);
+  const name = spots[0]?.board.name;
+  if (refs.length === 0 || !name) return 0;
+
+  const quantityAfter = bag.quantity - refs.length;
+  await tx.bag.update({ where: { id: bag.id }, data: { quantity: quantityAfter } });
+  await tx.stockEvent.create({
+    data: {
+      type: 'TAKE',
+      bagId: bag.id,
+      partId: part.id,
+      userId: actor.userId,
+      delta: -refs.length,
+      quantityAfter,
+      boxCode: bag.boxCode,
+      note: `On ${name}: ${refs.join(', ')}`,
+      requestId: actor.requestId ? boardRequestId(actor.requestId) : null,
+    },
+  });
+  return refs.length;
+}
+
 function eventView(event: EventRow): StockEventView {
   return {
     id: event.id,
@@ -306,7 +353,10 @@ export function inventoryRoutes(): Router {
 
     if (body.requestId) {
       const earlier = await prisma.stockEvent.findUnique({ where: { requestId: body.requestId } });
-      if (earlier) return res.json({ part: await partSummary(earlier.partId), bagId: earlier.bagId });
+      if (earlier) {
+        const onBoard = await prisma.stockEvent.findUnique({ where: { requestId: boardRequestId(body.requestId) } });
+        return res.json({ part: await partSummary(earlier.partId), bagId: earlier.bagId, used: onBoard ? -onBoard.delta : 0 });
+      }
     }
 
     const result = await prisma.$transaction(async (tx) => {
@@ -347,7 +397,13 @@ export function inventoryRoutes(): Router {
           requestId: body.requestId ?? null,
         },
       });
-      return { partId: part.id, bagId: bag.id };
+      const used = body.board
+        ? await takeForBoard(tx, body.board, part, { id: bag.id, quantity: body.quantity, boxCode: box?.code ?? null }, {
+            userId,
+            requestId: body.requestId,
+          })
+        : 0;
+      return { partId: part.id, bagId: bag.id, used };
     });
     const part = await partSummary(result.partId);
     res.locals.live = {
@@ -359,7 +415,7 @@ export function inventoryRoutes(): Router {
       // Only the phone app signs in with a bearer token.
       source: req.get('authorization')?.startsWith('Bearer ') ? 'phone' : 'web',
     } satisfies LiveMessage;
-    res.status(201).json({ part, bagId: result.bagId });
+    res.status(201).json({ part, bagId: result.bagId, used: result.used });
   });
 
   router.patch('/parts/:id', async (req, res) => {
